@@ -4,6 +4,7 @@ import asyncio
 from typing import Any
 
 import zigpy.types as t
+from zigpy.zcl import foundation
 from zigpy.zcl.clusters.measurement import OccupancySensing
 from zigpy.zcl.clusters.security import IasZone
 
@@ -19,7 +20,11 @@ from zhaquirks.builder import (
     UnitOfLength,
     UnitOfTime,
 )
-from zhaquirks.tuya import TuyaLocalCluster, TuyaPowerConfigurationCluster2AAA
+from zhaquirks.tuya import (
+    TUYA_CLUSTER_ID,
+    TuyaLocalCluster,
+    TuyaPowerConfigurationCluster2AAA,
+)
 from zhaquirks.tuya.builder import TuyaQuirkBuilder
 
 
@@ -193,6 +198,20 @@ class TuyaMotionDetectionMode(t.enum8):
     Only_PIR = 0x00
     PIR_and_radar = 0x01
     Only_radar = 0x03
+
+
+class TuyaDayNightMode(t.enum8):
+    """Tuya day/night mode enum, the device sends it as a bool datapoint."""
+
+    Night = 0x00
+    Day = 0x01
+
+
+class TuyaRadarSelfLearning(t.enum8):
+    """Tuya radar self learning enum."""
+
+    Start = 0x00
+    Finish = 0x01
 
 
 base_tuya_motion = (
@@ -1701,6 +1720,163 @@ base_tuya_motion = (
         translation_key="breath_detection_max",
         fallback_name="Breath detection max",
     )
+    .skip_configuration()
+    .add_to_registry()
+)
+
+# Tuya 24GHz radar presence sensor with an AC relay, KE-0CC-220-Z (product ID qrguyh1k).
+# The relay follows presence and has no datapoint of its own. Setting both maximum
+# detection distances (DP 109 and 111) to 0 stops detection, so the sensor reports no
+# presence after the fading time and the relay drops. 400, the default, restores it.
+(
+    TuyaQuirkBuilder("_TZE284_qrguyh1k", "TS0601")
+    .applies_to("_TZE28C1000000_qrguyh1k", "TS0601")
+    .applies_to("_TZE204_qrguyh1k", "TS0601")
+    .tuya_illuminance(dp_id=12)
+    .tuya_dp(
+        dp_id=101,
+        ep_attribute=TuyaOccupancySensing.ep_attribute,
+        attribute_name=OccupancySensing.AttributeDefs.occupancy.name,
+        converter=lambda x: x == 0,  # 0 is presence, 1 is none
+    )
+    .adds(TuyaOccupancySensing)
+    # The unit answers a data query with the distance but doesn't always push it on
+    # its own. The spell below sends one query when ZHA configures the device.
+    .tuya_sensor(
+        dp_id=102,
+        attribute_name="target_distance",
+        type=t.uint16_t,
+        state_class=SensorStateClass.MEASUREMENT,
+        device_class=SensorDeviceClass.DISTANCE,
+        unit=UnitOfLength.CENTIMETERS,
+        entity_type=EntityType.STANDARD,
+        translation_key="target_distance",
+        fallback_name="Target distance",
+    )
+    # How long the radar waits to report no presence once it sees nobody
+    .tuya_number(
+        dp_id=103,
+        attribute_name="fading_time",
+        type=t.uint16_t,
+        device_class=NumberDeviceClass.DURATION,
+        unit=UnitOfTime.SECONDS,
+        min_value=0,
+        max_value=1440,
+        step=1,
+        translation_key="fading_time",
+        fallback_name="Fading time",
+    )
+    .tuya_number(
+        dp_id=105,
+        attribute_name="move_sensitivity",
+        type=t.uint16_t,
+        min_value=0,
+        max_value=10,
+        step=1,
+        translation_key="move_sensitivity",
+        fallback_name="Motion sensitivity",
+    )
+    .tuya_number(
+        dp_id=107,
+        attribute_name="breath_sensitivity",
+        type=t.uint16_t,
+        min_value=0,
+        max_value=10,
+        step=1,
+        translation_key="breath_sensitivity",
+        fallback_name="Breath sensitivity",
+    )
+    # Detection ranges of motion (109, 110) and micro-motion (111, 112), in steps of 10 cm
+    .tuya_number(
+        dp_id=109,
+        attribute_name="detection_distance_max",
+        type=t.uint16_t,
+        device_class=NumberDeviceClass.DISTANCE,
+        unit=UnitOfLength.CENTIMETERS,
+        min_value=0,
+        max_value=600,
+        step=10,
+        translation_key="detection_distance_max",
+        fallback_name="Maximum range",
+    )
+    .tuya_number(
+        dp_id=110,
+        attribute_name="detection_distance_min",
+        type=t.uint16_t,
+        device_class=NumberDeviceClass.DISTANCE,
+        unit=UnitOfLength.CENTIMETERS,
+        min_value=0,
+        max_value=600,
+        step=10,
+        translation_key="detection_distance_min",
+        fallback_name="Minimum range",
+    )
+    .tuya_number(
+        dp_id=111,
+        attribute_name="breath_detection_max",
+        type=t.uint16_t,
+        device_class=NumberDeviceClass.DISTANCE,
+        unit=UnitOfLength.CENTIMETERS,
+        min_value=0,
+        max_value=600,
+        step=10,
+        translation_key="breath_detection_max",
+        fallback_name="Breath detection max",
+    )
+    .tuya_number(
+        dp_id=112,
+        attribute_name="breath_detection_min",
+        type=t.uint16_t,
+        device_class=NumberDeviceClass.DISTANCE,
+        unit=UnitOfLength.CENTIMETERS,
+        min_value=0,
+        max_value=600,
+        step=10,
+        translation_key="breath_detection_min",
+        fallback_name="Breath detection min",
+    )
+    # 113 notice (enum 00/01), meaning unknown, not exposed
+    # 114 is a bool datapoint, shown as a select like the Tuya app's Day/Night mode.
+    # What each mode changes is unknown: the relay followed presence in both.
+    .tuya_dp_attribute(
+        dp_id=114,
+        attribute_name="day_night_mode",
+        type=t.Bool,
+        access=foundation.ZCLAttributeAccess.Read | foundation.ZCLAttributeAccess.Write,
+    )
+    .enum(
+        attribute_name="day_night_mode",
+        enum_class=TuyaDayNightMode,
+        cluster_id=TUYA_CLUSTER_ID,
+        translation_key="day_night_mode",
+        fallback_name="Day/night mode",
+    )
+    # 116 starts the Tuya app's "Self learning": about a minute of learning the noise
+    # in the room, so nobody should be in it. The device then reports Finish and
+    # rewrites the noise and threshold lists (118 to 121).
+    .tuya_dp_attribute(
+        dp_id=116, attribute_name="self_learning", type=TuyaRadarSelfLearning
+    )
+    .write_attr_button(
+        attribute_name="self_learning",
+        attribute_value=TuyaRadarSelfLearning.Start,
+        cluster_id=TUYA_CLUSTER_ID,
+        translation_key="self_learning",
+        fallback_name="Start self-learning",
+    )
+    # 117 is the Tuya app's "Reset" (restore factory setting). On the unit tested it
+    # reset only the noise and threshold lists, not the sensitivities, distances or mode.
+    .tuya_dp_attribute(dp_id=117, attribute_name="restore_factory_setting", type=t.Bool)
+    .write_attr_button(
+        attribute_name="restore_factory_setting",
+        attribute_value=1,
+        cluster_id=TUYA_CLUSTER_ID,
+        translation_key="reset_noise_thresholds",
+        fallback_name="Reset noise thresholds",
+    )
+    # 118 to 121 are the noise floors and thresholds, six uint16 values for 0-6 m
+    # (raw), not exposed. The scene mode and alarms of the Tuya app are app-side.
+    .tuya_enchantment(data_query_spell=True)
     .skip_configuration()
     .add_to_registry()
 )

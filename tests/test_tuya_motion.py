@@ -1,16 +1,18 @@
 """Tests for Tuya quirks."""
 
 import asyncio
+from unittest import mock
 
 import pytest
 from zigpy.zcl import foundation
 from zigpy.zcl.clusters.measurement import IlluminanceMeasurement, OccupancySensing
 from zigpy.zcl.clusters.security import IasZone
 
-from tests.common import ClusterListener
+from tests.common import ClusterListener, wait_for_zigpy_tasks
 import zhaquirks
 import zhaquirks.tuya
 from zhaquirks.tuya.mcu import TuyaMCUCluster
+from zhaquirks.tuya.tuya_motion import TuyaDayNightMode, TuyaRadarSelfLearning
 
 ZCL_TUYA_MOTION = b"\tL\x01\x00\x05\x01\x01\x00\x01\x01"  # DP 1
 ZCL_TUYA_MOTION_V2 = b"\tL\x01\x00\x05\x65\x01\x00\x01\x01"  # DP 101
@@ -20,6 +22,7 @@ ZCL_TUYA_MOTION_V5 = b"\tL\x01\x00\x05\x01\x01\x00\x01\x04"  # DP 1, motion is 0
 ZCL_TUYA_MOTION_V6 = b"\tL\x01\x00\x05\x01\x04\x00\x01\x02"  # DP 1, enum
 ZCL_TUYA_MOTION_V7 = b"\tL\x01\x00\x05\x01\x01\x00\x01\x00"  # DP 1, Inv
 ZCL_TUYA_MOTION_V8 = b"\tL\x01\x00\x05\x65\x01\x00\x01\x00"  # DP 101, Inv
+ZCL_TUYA_MOTION_V9 = b"\tL\x01\x00\x05\x65\x04\x00\x01\x00"  # DP 101, enum, Inv
 
 
 zhaquirks.setup()
@@ -69,6 +72,9 @@ zhaquirks.setup()
         ("_TZE200_2aaelwxk", "TS0601", ZCL_TUYA_MOTION),
         ("_TZE200_kb5noeto", "TS0601", ZCL_TUYA_MOTION),
         ("_TZE204_ex3rcdha", "TS0601", ZCL_TUYA_MOTION_V8),
+        ("_TZE284_qrguyh1k", "TS0601", ZCL_TUYA_MOTION_V9),
+        ("_TZE28C1000000_qrguyh1k", "TS0601", ZCL_TUYA_MOTION_V9),
+        ("_TZE204_qrguyh1k", "TS0601", ZCL_TUYA_MOTION_V9),
     ],
 )
 async def test_tuya_motion_quirk_occ(zigpy_device_from_v2_quirk, model, manuf, occ_msg):
@@ -201,3 +207,34 @@ async def test_hobeian_zg204zl_config_dps(zigpy_device_from_v2_quirk):
 
     assert ep.tuya_manufacturer.get("presence_sensitivity") == 2
     assert ep.tuya_manufacturer.get("fading_time") == 3
+
+
+@pytest.mark.parametrize(
+    "attribute,value,datapoint",
+    [
+        # DP 114 is a bool datapoint, even though ZHA shows it as a select
+        ("day_night_mode", TuyaDayNightMode.Night, b"\x72\x01\x00\x01\x00"),
+        ("day_night_mode", TuyaDayNightMode.Day, b"\x72\x01\x00\x01\x01"),
+        # DP 116 is an enum datapoint
+        ("self_learning", TuyaRadarSelfLearning.Start, b"\x74\x04\x00\x01\x00"),
+        # DP 117 is a bool datapoint
+        ("restore_factory_setting", 1, b"\x75\x01\x00\x01\x01"),
+        # DP 103 is a value datapoint
+        ("fading_time", 45, b"\x67\x02\x00\x04\x00\x00\x00\x2d"),
+    ],
+)
+async def test_tuya_qrguyh1k_writes_datapoint_type(
+    zigpy_device_from_v2_quirk, attribute, value, datapoint
+):
+    """Test the radar presence sensor with a relay writes each datapoint as its type."""
+    quirked = zigpy_device_from_v2_quirk("_TZE284_qrguyh1k", "TS0601")
+    ep = quirked.endpoints[1]
+
+    with mock.patch.object(
+        ep, "request", return_value=foundation.Status.SUCCESS
+    ) as request_mock:
+        await ep.tuya_manufacturer.write_attributes({attribute: value})
+        await wait_for_zigpy_tasks()
+
+    assert request_mock.await_count == 1
+    assert request_mock.await_args.kwargs["data"].endswith(datapoint)
