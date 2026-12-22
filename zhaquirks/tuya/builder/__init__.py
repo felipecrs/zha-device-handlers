@@ -40,6 +40,7 @@ from zhaquirks.const import BatterySize
 from zhaquirks.device import CustomZigpyDevice
 from zhaquirks.tuya import (
     TUYA_CLUSTER_ID,
+    TUYA_DATA_QUERY_MIN_INTERVAL,
     TUYA_SET_DATA,
     BaseEnchantedDevice,
     PowerConfiguration,
@@ -949,15 +950,29 @@ class TuyaQuirkBuilder(QuirkBuilder):
         return self
 
     def tuya_enchantment(
-        self, read_attr_spell: bool = True, data_query_spell: bool = False
+        self,
+        read_attr_spell: bool = True,
+        data_query_spell: bool = False,
+        data_query_interval: int = 0,
     ) -> Self:
-        """Set the Tuya enchantment spells."""
+        """Set the Tuya enchantment spells.
+
+        `data_query_interval` also casts the data query spell every that many seconds
+        (not less than TUYA_DATA_QUERY_MIN_INTERVAL), for mains powered devices that
+        only report some values when asked. The first query comes after a delay.
+        """
+
+        if data_query_interval and data_query_interval < TUYA_DATA_QUERY_MIN_INTERVAL:
+            raise ValueError(
+                f"data_query_interval must be 0 or at least {TUYA_DATA_QUERY_MIN_INTERVAL}s"
+            )
 
         class EnchantedDeviceV2(CustomZigpyDevice, BaseEnchantedDevice):
             """Enchanted device class for v2 quirks."""
 
         EnchantedDeviceV2.tuya_spell_read_attributes = read_attr_spell
         EnchantedDeviceV2.tuya_spell_data_query = data_query_spell
+        EnchantedDeviceV2.tuya_spell_data_query_interval = data_query_interval
 
         self.device_class(EnchantedDeviceV2)
 

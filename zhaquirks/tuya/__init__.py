@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 import dataclasses
 import datetime
 import enum
 import logging
+import random
 from typing import Any, Final
 
 import zigpy.types as t
@@ -582,15 +584,68 @@ class TuyaManufClusterAttributes(TuyaManufCluster):
         return [[foundation.WriteAttributesStatusRecord(foundation.Status.SUCCESS)]]
 
 
+# Timing of the periodic data query, in seconds. The first query waits for the MCU of
+# the device to start up after a join (a Tuya radar sensor answered after 6 to 8 s),
+# the next ones wait for the interval. Every wait is randomized, so that the devices
+# of a network don't query in sync.
+TUYA_DATA_QUERY_INITIAL_DELAY = 10  # plus up to TUYA_DATA_QUERY_INITIAL_JITTER
+TUYA_DATA_QUERY_INITIAL_JITTER = 5
+TUYA_DATA_QUERY_JITTER = 0.1  # of the interval, both ways
+TUYA_DATA_QUERY_MIN_INTERVAL = 30
+
+
 class BaseEnchantedDevice(BaseCustomDevice):
     """Class for Tuya devices which need to be unlocked by casting a 'spell'.
 
-    The spell is applied during device configuration.
+    The spell is applied during device configuration. The optional periodic data query
+    runs from the creation of the device object instead.
     """
 
     # These values can be overridden from a quirk to enable (or disable) additional Tuya spells:
     tuya_spell_read_attributes: bool = True  # spell reading attributes on Basic cluster
     tuya_spell_data_query: bool = False  # additional spell needed for some devices
+    # also cast the data query spell every this many seconds (0 disables it), for
+    # devices that only report some values when asked. Started when the device object
+    # is created, as ZHA doesn't configure a device again after a restart. Only
+    # devices that listen when idle (routers) are queried.
+    tuya_spell_data_query_interval: int = 0
+
+    def __init__(self, *args, **kwargs):
+        """Init, starting the periodic data query if enabled."""
+        super().__init__(*args, **kwargs)
+        if self.tuya_spell_data_query_interval:
+            # zigpy cancels the task when the device is removed or on shutdown
+            self.create_task(
+                self._periodic_data_query(),
+                name=f"tuya_periodic_data_query_{self.ieee}",
+            )
+
+    async def _periodic_data_query(self) -> None:
+        """Cast the data query spell again and again, until the device is removed."""
+        # a device that sleeps misses queries sent while it is asleep
+        if self.node_desc is None or not self.node_desc.is_receiver_on_when_idle:
+            self.debug("Not querying %s periodically, it may be asleep", self.ieee)
+            return
+
+        delay = TUYA_DATA_QUERY_INITIAL_DELAY + random.uniform(
+            0, TUYA_DATA_QUERY_INITIAL_JITTER
+        )
+        while True:
+            await asyncio.sleep(delay)
+            # a quirk step that failed leaves a discarded device object, and a
+            # re-interview registers a shadow for a while: neither queries the device
+            if self.application.devices.get(self.ieee) is self:
+                await self._spell_data_query_quietly()
+            delay = max(
+                self.tuya_spell_data_query_interval, TUYA_DATA_QUERY_MIN_INTERVAL
+            ) * random.uniform(1 - TUYA_DATA_QUERY_JITTER, 1 + TUYA_DATA_QUERY_JITTER)
+
+    async def _spell_data_query_quietly(self) -> None:
+        """Cast the data query spell, logging a failure instead of raising."""
+        try:
+            await self.spell_data_query()
+        except Exception as exc:
+            self.debug("Periodic data query of %s failed: %r", self.ieee, exc)
 
     async def apply_custom_configuration(self, *args, **kwargs):
         """Hooks device configuration to apply custom configuration."""

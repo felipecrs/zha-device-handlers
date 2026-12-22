@@ -266,6 +266,25 @@ Add a DP converter and corresponding Attribute definition.
 )
 ```
 
+#### tuya_enchantment
+
+Some Tuya devices need a "spell" before they send their data. The spells are cast when ZHA configures the device (on pairing, and when reconfiguring it).
+
+```python
+.tuya_enchantment(
+    read_attr_spell=True,    # read some Basic cluster attributes
+    data_query_spell=True,   # send a data query once
+    data_query_interval=60,  # also send a data query every 60 seconds
+)
+```
+
+`data_query_interval` is for mains powered devices that only report some of their values when asked, or that stop reporting after a while, like Zigbee2MQTT's `queryIntervalSeconds`. It is off by default (0), and a device that doesn't listen when idle (a sleepy end device) is never queried. Use it only when a device needs it, as every query is traffic on the network.
+
+- The query isn't sent when the device is configured, but after 10 to 15 seconds, because the MCU of a device needs a few seconds to start after pairing. Then it repeats every interval, which is randomized by 10%, so the devices of a network don't query in sync.
+- It also runs after Home Assistant restarts, as it starts with the device and not with the configuration. Removing the device, or stopping ZHA, stops it.
+- A query that fails, for example because the device is offline, is skipped.
+- The interval has to be at least 30 seconds.
+
 ### Building tests for v2 Quirks
 
 To get a device from a v2 Quirk, use `zigpy_device_from_v2_quirk`.
